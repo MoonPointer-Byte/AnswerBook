@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>THE OMNISCIENT TOME // 全知之书</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Spectral:ital,wght@1,600&family=MedievalSharp&display=swap" rel="stylesheet">
+    
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        
+        #ui-layer { position: absolute; top: 40px; left: 40px; color: #a8b8c8; z-index: 10; pointer-events: none; user-select: none; font-family: 'Spectral', serif; }
+        
+        .instruction { 
+            font-size: 16px; 
+            border-left: 3px solid #d4af37; 
+            padding-left: 20px; 
+            text-shadow: 0 2px 4px rgba(0,0,0,1);
+            background: rgba(0,0,0,0.6);
+            backdrop-filter: blur(5px);
+            padding: 15px 20px;
+            border-radius: 0 8px 8px 0;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+        
+        p { margin: 12px 0; letter-spacing: 1.2px; }
+
+        .key { color: #15ff00; font-weight: 700; font-family: 'Cinzel Decorative', serif; } 
+        .key-highlight { color: #ffd700; font-weight: 700; text-shadow: 0 0 15px rgba(255, 215, 0, 0.8);} 
+        .key-action { color: #ff6b6b; font-weight: 700; text-shadow: 0 0 15px rgba(255, 107, 107, 0.8);} 
+
+        #status-text { 
+            font-family: 'Cinzel Decorative', serif;
+            font-size: 24px;
+            color: #ffffff;
+            text-shadow: 0 0 20px rgba(100, 200, 255, 0.6);
+            margin-top: 25px;
+            display: block;
+        }
+
+        #video-container { position: absolute; top: -1000px; left: -1000px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+        
+        #loader { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            color: #d4af37; font-family: 'Cinzel Decorative', serif; font-size: 30px; 
+            text-shadow: 0 0 30px #d4af37; letter-spacing: 6px;
+        }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+</head>
+<body>
+
+    <div id="loader">Summoning The Truth...</div>
+
+    <div id="ui-layer">
+        <div class="instruction">
+            <p> <span class="key">✋ One Hand</span> &nbsp;&nbsp;BROWSE</p>
+            <p> <span class="key key-highlight">🙌 Two Hands</span> &nbsp;&nbsp;OPEN</p>
+            <p> <span class="key key-action">✊ Fist</span> &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;SHUFFLE</p> 
+            <span id="status-text">LIBRARY OPEN</span>
+        </div>
+    </div>
+
+    <div id="video-container"><video id="input-video"></video></div>
+    
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        const CONF = {
+            cardCount: 12,
+            cardSpacing: 7.5, // 巨大间距
+            chargeTimeNeed: 50, 
+            colors: { 
+                cursor: 0xaaddff,     
+                cursorActive: 0xffd700, 
+                cursorShuffle: 0xff4444 
+            } 
+        };
+
+        const FATE_POOL = [
+            "YES", "NO", "WAIT", "TRUST", "MAYBE", "ASK AGAIN", 
+            "ACT NOW", "LET GO", "SOON", "NEVER", "FOCUS", 
+            "BALANCE", "SILENCE", "SEEK", "BELIEVE", "DANGER", 
+            "SUCCESS", "CHANGE", "PATIENCE", "LOVE", "CHAOS",
+            "DESTINY", "RISE", "REST"
+        ];
+
+        const input = { x: 0.5, y: 0.5, mode: 'NONE', isDetected: false };
+        let scrollTarget = 0, scrollCurrent = 0, pinchTimer = 0, activeCardIndex = 0, explosionParticles; 
+        const clock = new THREE.Clock(); 
+
+        // --- Scene Setup ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x020205, 0.008); 
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        // 相机拉远一点以适应大书，但不需要太远，因为我们要那种压迫感
+        camera.position.set(0, 0, 22); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); 
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.outputColorSpace = THREE.SRGBColorSpace; // 确保颜色正确
+        document.body.appendChild(renderer.domElement);
+
+        // --- Starfield ---
+        function createStarfield() {
+            const starGeo = new THREE.BufferGeometry();
+            const starCount = 3000;
+            const starPos = new Float32Array(starCount * 3);
+            for(let i=0; i<starCount; i++) {
+                starPos[i*3] = (Math.random()-0.5) * 200;
+                starPos[i*3+1] = (Math.random()-0.5) * 200;
+                starPos[i*3+2] = (Math.random()-0.5) * 100 - 50; 
+            }
+            starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+            const starMat = new THREE.PointsMaterial({color: 0x88ccff, size: 0.15, transparent: true, opacity: 0.8});
+            const stars = new THREE.Points(starGeo, starMat);
+            scene.add(stars);
+        }
+        createStarfield();
+
+        // --- Lighting ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.2);
+        scene.add(ambientLight);
+
+        const mainLight = new THREE.PointLight(0xffaa77, 2.5, 60);
+        mainLight.position.set(5, 10, 15);
+        mainLight.castShadow = true;
+        mainLight.shadow.mapSize.width = 2048;
+        mainLight.shadow.mapSize.height = 2048;
+        scene.add(mainLight);
+
+        // 聚光灯：专门照亮翻开的书页
+        const pageSpotLight = new THREE.SpotLight(0xffeebb, 5.0, 30, Math.PI/4, 0.5, 1);
+        pageSpotLight.position.set(0, 0, 10);
+        pageSpotLight.target.position.set(0, 0, 0);
+        pageSpotLight.visible = false; // 初始隐藏
+        scene.add(pageSpotLight);
+        scene.add(pageSpotLight.target);
+
+        // --- Post Processing ---
+        const renderScene = new RenderPass(scene, camera);
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.5; // 阈值降低，让书页更容易发光
+        bloomPass.strength = 0.8; 
+        bloomPass.radius = 0.6;   
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // --- Visuals: Cursor ---
+        const cursorGeo = new THREE.RingGeometry(0.15, 0.16, 64);
+        const cursorMat = new THREE.MeshBasicMaterial({ color: CONF.colors.cursor, transparent: true, opacity: 0.6, depthTest: false });
+        const cursor = new THREE.Mesh(cursorGeo, cursorMat);
+        const cursorCross = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.03), cursorMat);
+        const cursorCross2 = new THREE.Mesh(new THREE.PlaneGeometry(0.03, 0.5), cursorMat);
+        cursor.add(cursorCross); cursor.add(cursorCross2);
+        cursor.position.z = 10;
+        scene.add(cursor);
+
+        const chargeGeo = new THREE.RingGeometry(0.18, 0.20, 64, 1, 0, 0);
+        const chargeMat = new THREE.MeshBasicMaterial({ color: CONF.colors.cursorActive, side: THREE.DoubleSide, transparent: true, opacity: 1, depthTest: false, blending: THREE.AdditiveBlending });
+        const chargeRing = new THREE.Mesh(chargeGeo, chargeMat);
+        chargeRing.position.z = 10; chargeRing.visible = false;
+        scene.add(chargeRing);
+
+        // --- Particles ---
+        function initExplosionSystem() {
+            const count = 1500; 
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(count * 3);
+            const velocities = new Float32Array(count * 3); 
+            const colors = new Float32Array(count * 3);
+            for (let i = 0; i < count; i++) {
+                positions[i*3] = 0; positions[i*3+1] = 0; positions[i*3+2] = 0;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(Math.random() * 2 - 1);
+                const speed = Math.random() * 0.2 + 0.05;
+                velocities[i*3] = speed * Math.sin(phi) * Math.cos(theta);
+                velocities[i*3+1] = speed * Math.sin(phi) * Math.sin(theta);
+                velocities[i*3+2] = speed * Math.cos(phi);
+                colors[i*3] = 1.0; colors[i*3+1] = 0.9; colors[i*3+2] = 0.4; 
+            }
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('velocity', new THREE.BufferAttribute(velocities, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            const material = new THREE.PointsMaterial({ size: 0.08, vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending });
+            explosionParticles = new THREE.Points(geometry, material);
+            explosionParticles.userData.isActive = false;
+            scene.add(explosionParticles);
+        }
+        initExplosionSystem();
+
+        // --- Textures ---
+        function createNoiseTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            const idata = ctx.createImageData(512, 512);
+            for(let i=0; i<idata.data.length; i+=4){
+                const val = Math.random() * 255;
+                idata.data[i] = val; idata.data[i+1] = val; idata.data[i+2] = val; idata.data[i+3] = 255;
+            }
+            ctx.putImageData(idata, 0, 0);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            return tex;
+        }
+        const leatherBump = createNoiseTexture();
+
+        function drawInnerPage(canvas, text) {
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width, h = canvas.height;
+            
+            // 亮色羊皮纸背景
+            ctx.fillStyle = "#fdf5e6"; 
+            ctx.fillRect(0,0,w,h);
+            
+            // 边缘阴影 (书缝)
+            const grad = ctx.createLinearGradient(0,0,w/5,0);
+            grad.addColorStop(0, "rgba(40,30,20,0.3)"); grad.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = grad; ctx.fillRect(0,0,w,h);
+
+            // 纸张纹理
+            ctx.fillStyle = "rgba(160,120,80,0.05)";
+            for(let i=0; i<1000; i++) ctx.fillRect(Math.random()*w, Math.random()*h, 2, 2);
+
+            if (text) {
+                ctx.textAlign = "center"; ctx.textBaseline = "middle";
+
+                // 魔法光辉圈 (背景)
+                ctx.strokeStyle = "rgba(255, 200, 50, 0.3)"; 
+                ctx.lineWidth = 5;
+                ctx.beginPath(); ctx.arc(w/2, h/2, 220, 0, Math.PI*2); ctx.stroke();
+
+                // 答案文字 (巨大，深色)
+                ctx.fillStyle = "#1a0a00"; 
+                // 确保使用 Web Safe 字体或加载后的字体
+                ctx.font = "bold 120px 'MedievalSharp', serif";
+                ctx.fillText(text, w/2, h/2);
+                
+                // 文字光晕
+                ctx.shadowColor = "#ffa"; ctx.shadowBlur = 20;
+                ctx.fillText(text, w/2, h/2);
+                ctx.shadowBlur = 0;
+
+                ctx.font = "italic 40px serif";
+                ctx.fillStyle = "#886644";
+                ctx.fillText("The Oracle Speaks", w/2, h/2 + 200);
+            } else {
+                // 初始空状态
+                ctx.font = "100px serif";
+                ctx.fillStyle = "rgba(0,0,0,0.05)";
+                ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                ctx.fillText("...", w/2, h/2);
+            }
+        }
+
+        function createBookTextures(index) {
+            const w = 512, h = 768;
+            const cvs = document.createElement('canvas');
+            cvs.width = w; cvs.height = h;
+            const ctx = cvs.getContext('2d');
+
+            // 1. Cover
+            const hue = (index * 25) % 360; 
+            ctx.fillStyle = `hsl(${hue}, 40%, 10%)`; ctx.fillRect(0,0,w,h); // 更暗的颜色
+            // Noise
+            ctx.fillStyle = "rgba(255,255,255,0.05)";
+            for(let i=0; i<5000; i++) ctx.fillRect(Math.random()*w, Math.random()*h, 2, 2);
+            
+            // Gold Border
+            ctx.strokeStyle = "#d4af37"; ctx.lineWidth = 20; ctx.strokeRect(20,20,w-40,h-40);
+            ctx.strokeStyle = "#886622"; ctx.lineWidth = 5; ctx.strokeRect(50,50,w-100,h-100);
+            
+            // Corner Ornaments
+            ctx.fillStyle = "#d4af37";
+            ctx.fillRect(20, 20, 60, 60); ctx.fillRect(w-80, 20, 60, 60);
+            ctx.fillRect(20, h-80, 60, 60); ctx.fillRect(w-80, h-80, 60, 60);
+
+            // Symbols
+            ctx.translate(w/2, h/2);
+            ctx.strokeStyle = "#d4af37"; ctx.lineWidth = 5;
+            ctx.beginPath(); ctx.arc(0,0, 120, 0, Math.PI*2); ctx.stroke();
+            
+            ctx.fillStyle = "#d4af37";
+            ctx.font = "bold 80px 'Cinzel Decorative'"; ctx.textAlign="center"; ctx.textBaseline="middle";
+            const roman = ["I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII"][index];
+            ctx.fillText(roman, 0, 0);
+
+            const texCover = new THREE.CanvasTexture(cvs);
+            texCover.colorSpace = THREE.SRGBColorSpace; // 关键修复
+
+            // 2. Inner Page
+            const cvsPage = document.createElement('canvas');
+            cvsPage.width = w; cvsPage.height = h;
+            drawInnerPage(cvsPage, ""); 
+            const texPage = new THREE.CanvasTexture(cvsPage);
+            texPage.colorSpace = THREE.SRGBColorSpace; // 关键修复
+
+            // 3. Spine
+            const cvsSpine = document.createElement('canvas');
+            cvsSpine.width = 128; cvsSpine.height = h;
+            const ctxS = cvsSpine.getContext('2d');
+            ctxS.fillStyle = `hsl(${hue}, 40%, 8%)`; ctxS.fillRect(0,0,128,h);
+            ctxS.fillStyle = "#c0a060";
+            for(let y=100; y<h; y+=160) ctxS.fillRect(0,y,128,15);
+            const texSpine = new THREE.CanvasTexture(cvsSpine);
+            texSpine.colorSpace = THREE.SRGBColorSpace;
+
+            return { texCover, texPage, texSpine };
+        }
+
+        const sideCvs = document.createElement('canvas');
+        sideCvs.width = 64; sideCvs.height = 512;
+        const sideCtx = sideCvs.getContext('2d');
+        sideCtx.fillStyle = "#e0e0e0"; sideCtx.fillRect(0,0,64,512);
+        sideCtx.fillStyle = "#b0b0b0"; 
+        for(let i=0; i<512; i+=3) sideCtx.fillRect(0,i,64,1);
+        const texPageSide = new THREE.CanvasTexture(sideCvs);
+        texPageSide.colorSpace = THREE.SRGBColorSpace;
+
+        // --- Model Construction (HUGE SCALE) ---
+        const books = [];
+        const bookGroup = new THREE.Group();
+        scene.add(bookGroup);
+
+        // 巨型尺寸
+        const B_W = 5.0; // 宽
+        const B_H = 6.8; // 高
+        const B_T = 0.15; // 封皮厚
+        const P_T = 0.6;  // 书页厚
+        const S_R = 0.35; // 书脊半径
+
+        const coverGeo = new THREE.BoxGeometry(B_W, B_H, B_T);
+        const pagesGeo = new THREE.BoxGeometry(B_W - 0.2, B_H - 0.3, P_T / 2); 
+        const spineGeo = new THREE.CylinderGeometry(S_R, S_R, B_H, 24, 1, true, Math.PI, Math.PI); 
+
+        for (let i = 0; i < CONF.cardCount; i++) {
+            const texs = createBookTextures(i);
+            
+            const matCover = new THREE.MeshStandardMaterial({ 
+                map: texs.texCover, roughness: 0.3, metalness: 0.2, bumpMap: leatherBump, bumpScale: 0.03 
+            });
+            // 关键：使用 BasicMaterial 确保内页文字绝对清晰
+            const matPageInner = new THREE.MeshBasicMaterial({ map: texs.texPage }); 
+            const matPageSide = new THREE.MeshStandardMaterial({ map: texPageSide, roughness: 0.8 });
+            const matSpine = new THREE.MeshStandardMaterial({ map: texs.texSpine, roughness: 0.5 });
+            const matDark = new THREE.MeshBasicMaterial({ color: 0x050505 });
+
+            const root = new THREE.Group();
+
+            // Spine
+            const spine = new THREE.Mesh(spineGeo, matSpine);
+            spine.rotation.y = -Math.PI / 2; 
+            spine.position.x = -0.2; // Adjust for larger spine
+            root.add(spine);
+
+            // Back Group
+            const backGroup = new THREE.Group();
+            const backCover = new THREE.Mesh(coverGeo, matCover);
+            backCover.position.set(B_W/2, 0, -P_T/2 - B_T/2);
+            backGroup.add(backCover);
+            
+            // The STATIC page block (Right side when open)
+            // Face 4 is Front (+Z). When book opens, we see Front face of this block.
+            // Map Order: Right, Left, Top, Bottom, Front, Back
+            // We want Front to be the text page.
+            const backPages = new THREE.Mesh(pagesGeo, [matPageSide, matPageSide, matPageSide, matPageSide, matPageInner, matDark]);
+            backPages.position.set(B_W/2, 0, -P_T/4);
+            backGroup.add(backPages);
+            root.add(backGroup);
+
+            // Front Group (Hinge)
+            const frontGroup = new THREE.Group();
+            const frontCover = new THREE.Mesh(coverGeo, matCover);
+            frontCover.position.set(B_W/2, 0, P_T/2 + B_T/2);
+            frontGroup.add(frontCover);
+
+            const frontPages = new THREE.Mesh(pagesGeo, [matPageSide, matPageSide, matPageSide, matPageSide, matDark, matDark]);
+            frontPages.position.set(B_W/2, 0, P_T/4);
+            frontGroup.add(frontPages);
+            root.add(frontGroup);
+
+            root.traverse(o => { if(o.isMesh) { o.castShadow = true; o.receiveShadow = true; }});
+
+            root.userData = { 
+                id: i, 
+                baseX: i * CONF.cardSpacing, 
+                frontGroup: frontGroup, 
+                pageMat: matPageInner 
+            };
+            bookGroup.add(root);
+            books.push(root);
+        }
+
+        document.getElementById('loader').style.display = 'none';
+
+        // --- Logic ---
+        let gameState = 'IDLE'; 
+
+        function resetGame() {
+            gameState = 'IDLE';
+            document.getElementById('status-text').innerText = "LIBRARY OPEN";
+            document.getElementById('ui-layer').style.opacity = 1;
+            cursor.visible = true;
+            pageSpotLight.visible = false;
+            
+            books.forEach(b => {
+                gsap.to(b.position, { y: 0, z: 0, duration: 1.2 });
+                gsap.to(b.scale, { x: 1, y: 1, z: 1, duration: 1 });
+                gsap.to(b.rotation, { x: 0, y: 0, z: 0, duration: 1 });
+                gsap.to(b.userData.frontGroup.rotation, { y: 0, duration: 1.0, ease: "power2.inOut" });
+            });
+            scrollTarget += 10;
+        }
+
+        function revealBook(book) {
+            gameState = 'REVEALED';
+            document.getElementById('status-text').innerText = "THE TRUTH IS KNOWN";
+            document.getElementById('ui-layer').style.opacity = 0;
+            cursor.visible = false; chargeRing.visible = false;
+
+            // Generate Fate
+            const randomFate = FATE_POOL[Math.floor(Math.random() * FATE_POOL.length)];
+            const pageTex = book.userData.pageMat.map;
+            drawInnerPage(pageTex.image, randomFate);
+            pageTex.needsUpdate = true;
+
+            // FX
+            gsap.to(bloomPass, { strength: 2.5, radius: 1.0, duration: 0.2, yoyo: true, repeat: 1 });
+            gsap.to(bloomPass, { strength: 0.6, duration: 2 });
+            
+            // Light up
+            pageSpotLight.visible = true;
+            pageSpotLight.intensity = 0;
+            gsap.to(pageSpotLight, { intensity: 5.0, duration: 2.0, delay: 0.5 });
+
+            // Push others
+            books.forEach(b => {
+                if(b !== book) gsap.to(b.position, { y: -60, duration: 2, ease: "power2.in" });
+            });
+
+            const tl = gsap.timeline();
+            
+            // Move & Rotate Book
+            // Center is (0,0,0). Move closer to camera (z=8).
+            tl.to(book.position, { x: 0, y: -1, z: 10, duration: 1.5, ease: "power2.out" })
+              .to(book.rotation, { x: 0.1, y: 0, z: 0, duration: 1.5 }, "<");
+            
+            // Open Hinge FLAT (-PI)
+            tl.to(book.userData.frontGroup.rotation, { y: -Math.PI, duration: 2.0, ease: "power2.inOut" }, "-=1.0");
+            
+            // Particles
+            tl.call(() => {
+                explosionParticles.position.copy(book.position);
+                explosionParticles.userData.isActive = true;
+                gsap.to(explosionParticles.material, { opacity: 0.8, duration: 0.2 });
+                gsap.to(explosionParticles.material, { opacity: 0, duration: 5, delay: 0.5 });
+            }, null, "-=1.0");
+        }
+
+        function updateLogic() {
+            const time = clock.getElapsedTime();
+
+            const vec = new THREE.Vector3(); const pos = new THREE.Vector3();
+            vec.set((input.x * 2) - 1, -(input.y * 2) + 1, 0.5);
+            vec.unproject(camera); vec.sub(camera.position).normalize();
+            const cursorDist = (15 - camera.position.z) / vec.z;
+            pos.copy(camera.position).add(vec.multiplyScalar(cursorDist));
+            
+            cursor.position.lerp(pos, 0.15); 
+            chargeRing.position.copy(cursor.position);
+            cursor.rotation.z -= 0.02;
+
+            if (input.mode === 'SHUFFLE') {
+                if (gameState === 'REVEALED') {
+                    if (Math.random() > 0.95) resetGame();
+                } else if (gameState === 'IDLE') {
+                    scrollTarget -= 1.0; 
+                    document.getElementById('status-text').innerText = "SHUFFLING...";
+                    document.getElementById('status-text').style.color = "#ff6b6b";
+                    cursor.children[0].material.color.setHex(CONF.colors.cursorShuffle);
+                    return; 
+                }
+            } else {
+                if(cursor.children[0].material.color.getHex() === CONF.colors.cursorShuffle) {
+                    cursor.children[0].material.color.setHex(CONF.colors.cursor);
+                    document.getElementById('status-text').style.color = "#fff";
+                }
+            }
+
+            if (gameState === 'REVEALED') { 
+                 if(explosionParticles.userData.isActive) {
+                    const positions = explosionParticles.geometry.attributes.position.array;
+                    const velocities = explosionParticles.geometry.attributes.velocity.array;
+                    for (let i = 0; i < positions.length / 3; i++) {
+                        positions[i*3] += velocities[i*3];
+                        positions[i*3+1] += velocities[i*3+1];
+                        positions[i*3+2] += velocities[i*3+2];
+                        velocities[i*3] *= 0.96; velocities[i*3+1] *= 0.96; velocities[i*3+2] *= 0.96;
+                    }
+                    explosionParticles.geometry.attributes.position.needsUpdate = true;
+                 }
+                 return; 
+            }
+
+            if (input.mode === 'MOVE') {
+                const speed = (input.x - 0.5) * 1.5; 
+                if (Math.abs(speed) > 0.05) scrollTarget -= speed;
+            } else {
+                const nearestIdx = Math.round(-scrollTarget / CONF.cardSpacing);
+                const snapTarget = -nearestIdx * CONF.cardSpacing;
+                scrollTarget += (snapTarget - scrollTarget) * 0.1;
+            }
+            scrollCurrent += (scrollTarget - scrollCurrent) * 0.1;
+
+            const totalW = CONF.cardCount * CONF.cardSpacing;
+            let closestDist = 999; let closestIndex = -1;
+            
+            books.forEach((c, idx) => {
+                let realX = (c.userData.baseX + scrollCurrent) % totalW;
+                if (realX > totalW / 2) realX -= totalW;
+                if (realX < -totalW / 2) realX += totalW;
+
+                c.position.x = realX;
+                const distToCenter = Math.abs(realX);
+                
+                const scale = 1 + Math.exp(-Math.pow(distToCenter * 0.4, 2)) * 0.2; 
+                c.scale.setScalar(scale);
+                
+                c.position.y = Math.sin(time * 0.5 + idx) * 0.3;
+                c.position.z = Math.exp(-Math.pow(distToCenter * 0.4, 2)) * 3.0; 
+                
+                c.rotation.y = -realX * 0.08; 
+                c.rotation.x = Math.sin(time + idx) * 0.05;
+
+                if (distToCenter < closestDist) { closestDist = distToCenter; closestIndex = idx; }
+            });
+            activeCardIndex = closestIndex;
+
+            const statusEl = document.getElementById('status-text');
+            if (input.mode === 'ACTIVATE' && closestIndex !== -1 && Math.abs(books[closestIndex].position.x) < 1.5) {
+                pinchTimer++; 
+                gameState = 'CHARGING';
+                chargeRing.visible = true;
+                
+                const progress = pinchTimer / CONF.chargeTimeNeed;
+                const newGeo = new THREE.RingGeometry(0.18, 0.20, 64, 1, Math.PI/2, progress * Math.PI * 2);
+                chargeRing.geometry.dispose(); chargeRing.geometry = newGeo;
+                
+                books[activeCardIndex].position.y += (Math.random()-0.5) * 0.05;
+                statusEl.innerText = `OPENING... ${Math.floor(progress*100)}%`;
+                statusEl.style.color = "#ffd700"; 
+
+                if (pinchTimer >= CONF.chargeTimeNeed) revealBook(books[activeCardIndex]);
+            } else {
+                pinchTimer = 0; if (gameState === 'CHARGING') gameState = 'IDLE';
+                chargeRing.visible = false; cursor.material.opacity = 0.6;
+                
+                if (!input.isDetected) statusEl.innerText = "AWAITING HAND";
+                else if (input.mode === 'MOVE') statusEl.innerText = "BROWSING";
+                else if (input.mode === 'ACTIVATE') statusEl.innerText = "OPEN BOOK";
+            }
+        }
+
+        window.addEventListener('mousemove', e => {
+            if (!input.isDetected) { input.x = e.clientX / window.innerWidth; input.y = e.clientY / window.innerHeight; }
+        });
+        
+        const videoElement = document.getElementById('input-video');
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        
+        hands.onResults(results => {
+            input.isDetected = false;
+            input.mode = 'NONE';
+            
+            let openHands = 0;
+            let fistHands = 0;
+            let combinedX = 0;
+            let combinedY = 0;
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                input.isDetected = true;
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const lm = results.multiHandLandmarks[i];
+                    const tips = [8, 12, 16, 20];
+                    const pips = [6, 10, 14, 18]; 
+                    let extendedCount = 0;
+                    for (let k = 0; k < 4; k++) { if (lm[tips[k]].y < lm[pips[k]].y) extendedCount++; }
+                    if (Math.abs(lm[4].x - lm[2].x) > 0.03) extendedCount++;
+                    
+                    if (extendedCount >= 4) {
+                        openHands++;
+                        combinedX += (1 - lm[8].x);
+                        combinedY += lm[8].y;
+                    } else if (extendedCount <= 1) fistHands++;
+                }
+
+                if (fistHands > 0) input.mode = 'SHUFFLE'; 
+                else if (openHands === 2) {
+                    input.mode = 'ACTIVATE'; 
+                    input.x += ( (combinedX/2) - input.x ) * 0.5;
+                    input.y += ( (combinedY/2) - input.y ) * 0.5;
+                } else if (openHands === 1) {
+                    input.mode = 'MOVE';     
+                    input.x += (combinedX - input.x) * 0.5; 
+                    input.y += (combinedY - input.y) * 0.5;
+                }
+            }
+        });
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 320, height: 240
+        });
+        cameraUtils.start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updateLogic();
+            composer.render();
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
